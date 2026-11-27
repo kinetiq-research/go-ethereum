@@ -52,6 +52,7 @@ type TxProcessingHook interface {
 	PushContract(contract *Contract)
 	PopContract()
 	HeldGas() uint64
+	GasFloor() uint64
 	NonrefundableGas() uint64
 	CollectTips() bool
 	PosterGas() uint64
@@ -83,6 +84,8 @@ func (p DefaultTxProcessor) PushContract(_ *Contract) {}
 func (p DefaultTxProcessor) PopContract() {}
 
 func (p DefaultTxProcessor) HeldGas() uint64 { return 0 }
+
+func (p DefaultTxProcessor) GasFloor() uint64 { return 0 }
 
 func (p DefaultTxProcessor) NonrefundableGas() uint64 { return 0 }
 

@@ -1149,6 +1149,11 @@ func (st *stateTransition) settleGas(rules params.Rules, floorDataGas uint64, us
 		}
 	}
 
+	if floor := min(st.evm.ProcessingHook.GasFloor(), gasUsed+gasLeft); gasUsed < floor {
+		usedMultiGas = usedMultiGas.SaturatingIncrement(multigas.ResourceKindComputation, floor-gasUsed)
+		gasLeft, gasUsed, peakUsed = gasLeft-(floor-gasUsed), floor, max(peakUsed, floor)
+	}
+
 	if rules.IsAmsterdam {
 		if err := st.gp.ChargeGasAmsterdam(txRegularGas, txStateGas, gasUsed); err != nil {
 			return 0, 0, 0, usedMultiGas, err
