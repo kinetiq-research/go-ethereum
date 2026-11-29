@@ -373,6 +373,7 @@ type ArbitrumExtraData struct {
 	activatedWasms         map[common.Hash]ActivatedWasm // newly activated WASMs
 	recentWasms            RecentWasms
 	arbTxFilter            bool
+	blockScoped            map[string][]byte
 
 	addressCheckerState AddressCheckerState
 }
@@ -526,4 +527,29 @@ func (p RecentWasms) Copy() RecentWasms {
 // caller's snapshot independent so it can be restored more than once.
 func (s *StateDB) RestoreRecentWasms(r RecentWasms) {
 	s.arbExtraData.recentWasms = r.Copy()
+}
+
+func (s *StateDB) BlockScoped(key string) []byte {
+	return s.arbExtraData.blockScoped[key]
+}
+
+func (s *StateDB) SetBlockScoped(key string, value []byte) {
+	prev := s.arbExtraData.blockScoped[key]
+	s.journal.append(blockScopedChange{key: key, prev: prev})
+	s.setBlockScoped(key, value)
+}
+
+func (s *StateDB) setBlockScoped(key string, value []byte) {
+	if len(value) == 0 {
+		delete(s.arbExtraData.blockScoped, key)
+		return
+	}
+	if s.arbExtraData.blockScoped == nil {
+		s.arbExtraData.blockScoped = make(map[string][]byte)
+	}
+	s.arbExtraData.blockScoped[key] = value[:len(value):len(value)]
+}
+
+func (s *StateDB) ClearBlockScoped() {
+	s.arbExtraData.blockScoped = nil
 }

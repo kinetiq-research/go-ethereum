@@ -772,6 +772,7 @@ func (s *StateDB) Copy() *StateDB {
 			openWasmPages:          s.arbExtraData.openWasmPages,
 			everWasmPages:          s.arbExtraData.everWasmPages,
 			arbTxFilter:            s.arbExtraData.arbTxFilter,
+			blockScoped:            maps.Clone(s.arbExtraData.blockScoped),
 			addressCheckerState:    nil,
 		},
 

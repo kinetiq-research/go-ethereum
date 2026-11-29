@@ -23,6 +23,23 @@ func (ch wasmActivation) copy() journalEntry {
 	}
 }
 
+type blockScopedChange struct {
+	key  string
+	prev []byte
+}
+
+func (ch blockScopedChange) revert(s *StateDB) {
+	s.setBlockScoped(ch.key, ch.prev)
+}
+
+func (ch blockScopedChange) mutation() (common.Address, journalMutationKind, bool) {
+	return common.Address{}, journalMutationKindNone, false
+}
+
+func (ch blockScopedChange) copy() journalEntry {
+	return ch
+}
+
 // Updates the Rust-side recent program cache
 var CacheWasmRust func(asm []byte, moduleHash common.Hash, version uint16, tag uint32, debug bool) = func([]byte, common.Hash, uint16, uint32, bool) {}
 var EvictWasmRust func(moduleHash common.Hash, version uint16, tag uint32, debug bool) = func(common.Hash, uint16, uint32, bool) {}

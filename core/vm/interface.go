@@ -41,6 +41,10 @@ type StateDB interface {
 	RecordEvictWasm(wasm state.EvictWasm)
 	GetRecentWasms() *state.RecentWasms
 
+	BlockScoped(key string) []byte
+	SetBlockScoped(key string, value []byte)
+	ClearBlockScoped()
+
 	// Arbitrum: track stylus's memory footprint
 	GetStylusPages() (uint16, uint16)
 	GetStylusPagesOpen() uint16

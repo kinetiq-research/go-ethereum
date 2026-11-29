@@ -331,6 +331,18 @@ func (s *hookedStateDB) GetRecentWasms() *RecentWasms {
 	return s.inner.GetRecentWasms()
 }
 
+func (s *hookedStateDB) BlockScoped(key string) []byte {
+	return s.inner.BlockScoped(key)
+}
+
+func (s *hookedStateDB) SetBlockScoped(key string, value []byte) {
+	s.inner.SetBlockScoped(key, value)
+}
+
+func (s *hookedStateDB) ClearBlockScoped() {
+	s.inner.ClearBlockScoped()
+}
+
 func (s *hookedStateDB) GetStylusPages() (uint16, uint16) {
 	return s.inner.GetStylusPages()
 }

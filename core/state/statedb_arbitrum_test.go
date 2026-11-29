@@ -219,3 +219,46 @@ func TestActivateWasmRevert(t *testing.T) {
 		t.Fatal("module2 cranelift should be reverted")
 	}
 }
+
+func TestBlockScopedRevertsCopiesAndNeverReachesTheTrie(t *testing.T) {
+	state := newTestState(t)
+	a, b := "a", "b"
+	root := state.IntermediateRoot(true)
+
+	snap := state.Snapshot()
+	state.SetBlockScoped(a, []byte{1})
+	inner := state.Snapshot()
+	state.SetBlockScoped(a, []byte{2})
+	state.SetBlockScoped(b, []byte{3})
+	if got := state.BlockScoped(a); len(got) != 1 || got[0] != 2 || cap(got) != 1 {
+		t.Fatalf("a value is held at its own length: %x cap %d", got, cap(got))
+	}
+	cp := state.Copy()
+	state.RevertToSnapshot(inner)
+	if got := state.BlockScoped(a); len(got) != 1 || got[0] != 1 || state.BlockScoped(b) != nil {
+		t.Fatalf("a revert restores the earlier value and drops later keys: %x %x", got, state.BlockScoped(b))
+	}
+	if got := cp.BlockScoped(b); len(got) != 1 || got[0] != 3 {
+		t.Fatalf("a copy keeps its values when the original reverts: %x", got)
+	}
+	cp.RevertToSnapshot(snap)
+	if cp.BlockScoped(a) != nil || state.BlockScoped(a) == nil {
+		t.Fatal("a copy reverts with its own journal and leaves the original alone")
+	}
+	state.SetBlockScoped(a, nil)
+	if state.BlockScoped(a) != nil {
+		t.Fatal("an empty value deletes")
+	}
+	state.SetBlockScoped(b, []byte{4})
+	hooked := NewHookedState(state, nil)
+	if got := hooked.BlockScoped(b); len(got) != 1 || got[0] != 4 {
+		t.Fatalf("a hooked state reads through: %x", got)
+	}
+	if state.IntermediateRoot(true) != root {
+		t.Fatal("held values never reach the trie")
+	}
+	hooked.ClearBlockScoped()
+	if state.BlockScoped(b) != nil {
+		t.Fatal("a clear empties the store")
+	}
+}
