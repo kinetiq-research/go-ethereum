@@ -18,7 +18,9 @@ package vm
 
 import (
 	"errors"
+	"maps"
 	"math/big"
+	"slices"
 	"sync/atomic"
 
 	"github.com/holiman/uint256"
@@ -131,7 +133,8 @@ type EVM struct {
 	callGasTemp uint64
 
 	// precompiles holds the precompiled contracts for the current epoch
-	precompiles map[common.Address]PrecompiledContract
+	precompiles       map[common.Address]PrecompiledContract
+	overrideAddresses []common.Address
 
 	// jumpDests stores results of JUMPDEST analysis.
 	jumpDests JumpDestCache
@@ -218,6 +221,36 @@ func (evm *EVM) ChainRules() *params.Rules { return &evm.chainRules }
 // It is not thread-safe.
 func (evm *EVM) SetPrecompiles(precompiles PrecompiledContracts) {
 	evm.precompiles = precompiles
+	if evm.chainRules.IsArbitrum {
+		evm.overrideAddresses = slices.AppendSeq(make([]common.Address, 0, len(precompiles)), maps.Keys(precompiles))
+		slices.SortFunc(evm.overrideAddresses, common.Address.Cmp)
+	}
+}
+
+// WarmPrecompiles supplies the base access list for the transaction.
+func (evm *EVM) WarmPrecompiles() []common.Address {
+	if evm.overrideAddresses != nil {
+		return evm.overrideAddresses
+	}
+	return ActivePrecompiles(evm.chainRules)
+}
+
+// InstallArbitrumPrecompiles applies the cached state-dependent set during execution.
+// RPC tables already include state and account overrides, including their warm addresses.
+func (evm *EVM) InstallArbitrumPrecompiles(contracts PrecompiledContracts, warm map[common.Address]struct{}) {
+	if evm.overrideAddresses == nil {
+		evm.precompiles = contracts
+		evm.StateDB.SetWarmAddresses(warm)
+	}
+}
+
+func (evm *EVM) tracePrecompiles() []common.Address {
+	if evm.overrideAddresses == nil && evm.chainRules.IsArbitrum && ArbitrumStatePrecompiles != nil {
+		if contracts := ArbitrumStatePrecompiles(evm.chainRules, evm.StateDB); contracts != nil {
+			return slices.SortedFunc(maps.Keys(contracts), common.Address.Cmp)
+		}
+	}
+	return evm.WarmPrecompiles()
 }
 
 // SetJumpDestCache configures the analysis cache.
@@ -854,13 +887,14 @@ func (evm *EVM) captureEnd(depth int, startGas GasBudget, leftOverGas GasBudget,
 // to the tracers.
 func (evm *EVM) GetVMContext() *tracing.VMContext {
 	return &tracing.VMContext{
-		Coinbase:     evm.Context.Coinbase,
-		BlockNumber:  evm.Context.BlockNumber,
-		Time:         evm.Context.Time,
-		Random:       evm.Context.Random,
-		BaseFee:      evm.Context.BaseFee,
-		StateDB:      evm.StateDB,
-		ArbOSVersion: evm.Context.ArbOSVersion,
+		Coinbase:            evm.Context.Coinbase,
+		BlockNumber:         evm.Context.BlockNumber,
+		Time:                evm.Context.Time,
+		Random:              evm.Context.Random,
+		BaseFee:             evm.Context.BaseFee,
+		StateDB:             evm.StateDB,
+		ArbOSVersion:        evm.Context.ArbOSVersion,
+		PrecompileAddresses: evm.tracePrecompiles,
 	}
 }
 

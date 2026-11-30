@@ -70,7 +70,8 @@ type VMContext struct {
 	StateDB     StateDB
 
 	// Arbitrum information
-	ArbOSVersion uint64
+	ArbOSVersion        uint64
+	PrecompileAddresses func() []common.Address `json:"-"`
 }
 
 // BlockEvent is emitted upon tracing an incoming block.

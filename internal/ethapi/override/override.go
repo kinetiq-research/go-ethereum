@@ -29,6 +29,7 @@ import (
 	"github.com/ethereum/go-ethereum/core/tracing"
 	"github.com/ethereum/go-ethereum/core/types"
 	"github.com/ethereum/go-ethereum/core/vm"
+	"github.com/ethereum/go-ethereum/params"
 	"github.com/holiman/uint256"
 )
 
@@ -53,6 +54,16 @@ type StateOverride map[common.Address]OverrideAccount
 func (diff *StateOverride) has(address common.Address) bool {
 	_, ok := (*diff)[address]
 	return ok
+}
+
+// ApplyWithPrecompiles resolves the mutable dispatch table only for RPC calls
+// that supplied overrides. Other requests use the EVM's normal preparation.
+func (diff *StateOverride) ApplyWithPrecompiles(db *state.StateDB, rules params.Rules) (vm.PrecompiledContracts, error) {
+	if diff == nil {
+		return nil, nil
+	}
+	table := vm.StatePrecompiledContracts(rules, db)
+	return table, diff.Apply(db, table)
 }
 
 // Apply overrides the fields of specified accounts into the given state.

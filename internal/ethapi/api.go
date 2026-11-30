@@ -777,6 +777,13 @@ func (context *ChainContext) GetHeaderByHash(hash common.Hash) *types.Header {
 	return header
 }
 
+func callContext(ctx context.Context, timeout time.Duration) (context.Context, context.CancelFunc) {
+	if timeout > 0 {
+		return context.WithTimeout(ctx, timeout)
+	}
+	return context.WithCancel(ctx)
+}
+
 func doCall(ctx context.Context, b Backend, args TransactionArgs, state *state.StateDB, header *types.Header, overrides *override.StateOverride, blockOverrides *override.BlockOverrides, timeout time.Duration, globalGasCap uint64, runCtx *core.MessageRunContext) (*core.ExecutionResult, error) {
 	blockCtx := core.NewEVMBlockContext(header, NewChainContext(ctx, b), nil)
 	if blockOverrides != nil {
@@ -789,21 +796,12 @@ func doCall(ctx context.Context, b Backend, args TransactionArgs, state *state.S
 		header = blockOverrides.MakeHeader(header)
 	}
 	rules := b.ChainConfig().Rules(blockCtx.BlockNumber, blockCtx.Random != nil, blockCtx.Time, blockCtx.ArbOSVersion)
-	precompiles := vm.ActivePrecompiledContracts(rules)
-	if err := overrides.Apply(state, precompiles); err != nil {
+	precompiles, err := overrides.ApplyWithPrecompiles(state, rules)
+	if err != nil {
 		return nil, err
 	}
 
-	// Setup context so it may be cancelled the call has completed
-	// or, in case of unmetered gas, setup a context with a timeout.
-	var cancel context.CancelFunc
-	if timeout > 0 {
-		ctx, cancel = context.WithTimeout(ctx, timeout)
-	} else {
-		ctx, cancel = context.WithCancel(ctx)
-	}
-	// Make sure the context is cancelled when the call has completed
-	// this makes sure resources are cleaned up.
+	ctx, cancel := callContext(ctx, timeout)
 	defer cancel()
 
 	gp := core.NewGasPool(globalGasCap)
@@ -891,6 +889,7 @@ func applyMessage(ctx context.Context, b Backend, args TransactionArgs, state *s
 }
 
 func applyMessageWithEVM(ctx context.Context, evm *vm.EVM, msg *core.Message, state *state.StateDB, timeout time.Duration, gp *core.GasPool, b Backend, header *types.Header, blockContext vm.BlockContext) (*core.ExecutionResult, error) {
+	msg.RPCContext = ctx
 	// Wait for the context to be done and cancel the evm. Even if the
 	// EVM has finished, cancelling may be done (repeatedly)
 	go func() {
@@ -1033,8 +1032,8 @@ func DoEstimateGas(ctx context.Context, b Backend, args TransactionArgs, blockNr
 		header = blockOverrides.MakeHeader(header)
 	}
 	rules := b.ChainConfig().Rules(blockCtx.BlockNumber, blockCtx.Random != nil, blockCtx.Time, blockCtx.ArbOSVersion)
-	precompiles := vm.ActivePrecompiledContracts(rules)
-	if err := overrides.Apply(state, precompiles); err != nil {
+	precompiles, err := overrides.ApplyWithPrecompiles(state, rules)
+	if err != nil {
 		return 0, err
 	}
 	header = updateHeaderForPendingBlocks(blockNrOrHash, header)
@@ -1050,6 +1049,7 @@ func DoEstimateGas(ctx context.Context, b Backend, args TransactionArgs, blockNr
 		Header:           header,
 		State:            state,
 		BlobBaseFee:      blobBaseFee,
+		Precompiles:      precompiles,
 		Backend:          b,
 		ErrorRatio:       gasestimator.EstimateGasErrorRatio,
 		RunScheduledTxes: retryables.RunScheduledTxes,
@@ -1066,6 +1066,9 @@ func DoEstimateGas(ctx context.Context, b Backend, args TransactionArgs, blockNr
 	// Run the gas estimation and wrap any revertals into a custom return
 	// Arbitrum: this also appropriately recursively calls another args.ToMessage with increased gasCap by posterCostInL2Gas amount
 	call := args.ToMessage(header.BaseFee, gasCap, header, state, core.NewMessageGasEstimationContext(), true)
+	var cancel context.CancelFunc
+	call.RPCContext, cancel = callContext(ctx, b.RPCEVMTimeout())
+	defer cancel()
 
 	// Arbitrum: raise the gas cap to ignore L1 costs so that it's compute-only
 	if gasCap > 0 {
@@ -1508,18 +1511,30 @@ func (api *BlockChainAPI) Config(ctx context.Context) (*configResponse, error) {
 	if err != nil {
 		return nil, fmt.Errorf("unable to load genesis: %w", err)
 	}
-	assemble := func(c *params.ChainConfig, ts *uint64) *config {
+	head, c := api.b.CurrentHeader(), api.b.ChainConfig()
+	t, arbOSVersion := head.Time, types.DeserializeHeaderExtraInformation(head).ArbOSFormatVersion
+	var db vm.StateDB
+	if c.IsArbitrum() {
+		state, _, err := api.b.StateAndHeaderByNumberOrHash(ctx, rpc.BlockNumberOrHashWithHash(head.Hash(), true))
+		if err != nil {
+			return nil, err
+		}
+		if state == nil {
+			return nil, errors.New("current Arbitrum state unavailable")
+		}
+		db = state
+	}
+	assemble := func(ts *uint64, db vm.StateDB) *config {
 		if ts == nil {
 			return nil
 		}
 		t := *ts
-		arbOSVersion := types.DeserializeHeaderExtraInformation(api.b.CurrentHeader()).ArbOSFormatVersion
 
 		var (
 			rules       = c.Rules(c.LondonBlock, true, t, arbOSVersion)
 			precompiles = make(map[string]common.Address)
 		)
-		for addr, c := range vm.ActivePrecompiledContracts(rules) {
+		for addr, c := range vm.StatePrecompiledContracts(rules, db) {
 			precompiles[c.Name()] = addr
 		}
 		// Activation time is required. If a fork is activated at genesis the value 0 is used
@@ -1537,15 +1552,10 @@ func (api *BlockChainAPI) Config(ctx context.Context) (*configResponse, error) {
 			SystemContracts: c.ActiveSystemContracts(t, arbOSVersion),
 		}
 	}
-	var (
-		c            = api.b.ChainConfig()
-		t            = api.b.CurrentHeader().Time
-		arbOSVersion = types.DeserializeHeaderExtraInformation(api.b.CurrentHeader()).ArbOSFormatVersion
-	)
 	resp := configResponse{
-		Next:    assemble(c, c.Timestamp(c.LatestFork(t, arbOSVersion)+1)),
-		Current: assemble(c, c.Timestamp(c.LatestFork(t, arbOSVersion))),
-		Last:    assemble(c, c.Timestamp(c.LatestFork(^uint64(0), ^uint64(0)))),
+		Next:    assemble(c.Timestamp(c.LatestFork(t, arbOSVersion)+1), nil),
+		Current: assemble(c.Timestamp(c.LatestFork(t, arbOSVersion)), db),
+		Last:    assemble(c.Timestamp(c.LatestFork(^uint64(0), ^uint64(0))), nil),
 	}
 	// Nil out last if no future-fork is configured.
 	if resp.Next == nil {
@@ -1567,8 +1577,10 @@ func AccessList(ctx context.Context, b Backend, blockNrOrHash rpc.BlockNumberOrH
 	// Apply state overrides immediately after StateAndHeaderByNumberOrHash.
 	// If not applied here, there could be cases where user-specified overrides (e.g., nonce)
 	// may conflict with default values from the database, leading to inconsistencies.
+	rules := b.ChainConfig().Rules(header.Number, header.Difficulty.Sign() == 0, header.Time, types.DeserializeHeaderExtraInformation(header).ArbOSFormatVersion)
+	precompiles := vm.StatePrecompiledContracts(rules, db)
 	if stateOverrides != nil {
-		if err := stateOverrides.Apply(db, nil); err != nil {
+		if err := stateOverrides.Apply(db, precompiles); err != nil {
 			return nil, 0, nil, err
 		}
 	}
@@ -1592,13 +1604,10 @@ func AccessList(ctx context.Context, b Backend, blockNrOrHash rpc.BlockNumberOrH
 	} else {
 		to = crypto.CreateAddress(args.from(), uint64(*args.Nonce))
 	}
-	isPostMerge := header.Difficulty.Sign() == 0
-	// Retrieve the precompiles since they don't need to be added to the access list
-	precompiles := vm.ActivePrecompiles(b.ChainConfig().Rules(header.Number, isPostMerge, header.Time, types.DeserializeHeaderExtraInformation(header).ArbOSFormatVersion))
 
 	// addressesToExclude contains sender, receiver, precompiles and valid authorizations
 	addressesToExclude := map[common.Address]struct{}{args.from(): {}, to: {}}
-	for _, addr := range precompiles {
+	for addr := range precompiles {
 		addressesToExclude[addr] = struct{}{}
 	}
 
@@ -1625,6 +1634,8 @@ func AccessList(ctx context.Context, b Backend, blockNrOrHash rpc.BlockNumberOrH
 		prevTracer = logger.NewAccessListTracer(*args.AccessList, addressesToExclude)
 	}
 	runCtx := core.NewMessageEthcallContext()
+	readCtx, cancel := callContext(ctx, b.RPCEVMTimeout())
+	defer cancel()
 	for {
 		if err := ctx.Err(); err != nil {
 			return nil, 0, nil, err
@@ -1638,11 +1649,13 @@ func AccessList(ctx context.Context, b Backend, blockNrOrHash rpc.BlockNumberOrH
 		// Set the accesslist to the last al
 		args.AccessList = &accessList
 		msg := args.ToMessage(header.BaseFee, b.RPCGasCap(), header, statedb, runCtx, true)
+		msg.RPCContext = readCtx
 
 		// Apply the transaction with the access list tracer
 		tracer := logger.NewAccessListTracer(accessList, addressesToExclude)
 		config := vm.Config{Tracer: tracer.Hooks(), NoBaseFee: true}
 		evm := b.GetEVM(ctx, statedb, header, &config, nil)
+		evm.SetPrecompiles(precompiles)
 
 		// Lower the basefee to 0 to avoid breaking EVM
 		// invariants (basefee < feecap).

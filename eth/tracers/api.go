@@ -951,8 +951,8 @@ func (api *API) TraceCall(ctx context.Context, args ethapi.TransactionArgs, bloc
 			return nil, err
 		}
 		rules := api.backend.ChainConfig().Rules(blockContext.BlockNumber, blockContext.Random != nil, blockContext.Time, blockContext.ArbOSVersion)
-		precompiles = vm.ActivePrecompiledContracts(rules)
-		if err := config.StateOverrides.Apply(statedb, precompiles); err != nil {
+		precompiles, err = config.StateOverrides.ApplyWithPrecompiles(statedb, rules)
+		if err != nil {
 			return nil, err
 		}
 	}
@@ -1021,6 +1021,7 @@ func (api *API) traceTx(ctx context.Context, tx *types.Transaction, message *cor
 		}
 	}
 	deadlineCtx, cancel := context.WithTimeout(ctx, timeout)
+	message.RPCContext = deadlineCtx
 	go func() {
 		<-deadlineCtx.Done()
 		if errors.Is(deadlineCtx.Err(), context.DeadlineExceeded) {

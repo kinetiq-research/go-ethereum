@@ -198,6 +198,9 @@ func (t *prestateTracer) OnTxStart(env *tracing.VMContext, tx *types.Transaction
 	t.lookupAccount(env.Coinbase)
 	t.lookupAccount(params.HistoryStorageAddress)
 	t.lookupAccount(types.ArbosStateAddress)
+	if t.chainConfig.IsArbitrum() {
+		t.lookupAccount(types.EL1ReadAddress)
+	}
 
 	// Arbos required accounts
 	nullAddress := common.HexToAddress("0x0000000000000000000000000000000000000000")

@@ -285,10 +285,10 @@ func (sim *simulator) processBlock(ctx context.Context, block *simBlock, header,
 	if block.BlockOverrides.BlobBaseFee != nil {
 		blockContext.BlobBaseFee = block.BlockOverrides.BlobBaseFee.ToInt()
 	}
-	precompiles := sim.activePrecompiles(header)
-
-	// State overrides are applied prior to execution of a block
-	if err := block.StateOverrides.Apply(sim.state, precompiles); err != nil {
+	// Resolve precompiles before applying the block's state overrides.
+	rules := sim.chainConfig.Rules(header.Number, header.Difficulty.Sign() == 0, header.Time, types.DeserializeHeaderExtraInformation(header).ArbOSFormatVersion)
+	precompiles, err := block.StateOverrides.ApplyWithPrecompiles(sim.state, rules)
+	if err != nil {
 		return nil, nil, nil, err
 	}
 	var (
@@ -346,7 +346,11 @@ func (sim *simulator) processBlock(ctx context.Context, block *simBlock, header,
 
 		// EoA check is always skipped, even in validation mode.
 		sim.state.SetTxContext(txHash, i, uint32(i+1))
-		msg := call.ToMessage(header.BaseFee, 0, nil, nil, core.NewMessageCommitContext(nil), !sim.validate)
+		run := core.NewMessageCommitContext(nil)
+		if !sim.validate && sim.chainConfig.IsArbitrum() {
+			run = core.NewMessageEthcallContext()
+		}
+		msg := call.ToMessage(header.BaseFee, 0, nil, nil, run, !sim.validate)
 		result, err := applyMessageWithEVM(ctx, evm, msg, sim.state, timeout, gp, sim.b, header, blockContext)
 		if err != nil {
 			txErr := txValidationError(err)
@@ -457,14 +461,6 @@ func (sim *simulator) sanitizeCall(call *TransactionArgs, state vm.StateDB, head
 	call.Gas = (*hexutil.Uint64)(&gas)
 
 	return gasCapped, call.CallDefaults(0, header.BaseFee, sim.chainConfig.ChainID)
-}
-
-func (sim *simulator) activePrecompiles(base *types.Header) vm.PrecompiledContracts {
-	var (
-		isMerge = (base.Difficulty.Sign() == 0)
-		rules   = sim.chainConfig.Rules(base.Number, isMerge, base.Time, types.DeserializeHeaderExtraInformation(base).ArbOSFormatVersion)
-	)
-	return vm.ActivePrecompiledContracts(rules)
 }
 
 // sanitizeChain checks the chain integrity. Specifically it checks that

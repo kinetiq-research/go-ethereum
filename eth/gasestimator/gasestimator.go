@@ -47,7 +47,8 @@ type Options struct {
 	Header *types.Header       // Header defining the block context to execute in
 	State  *state.StateDB      // Pre-state on top of which to estimate the gas
 
-	BlobBaseFee *big.Int // BlobBaseFee optionally overrides the blob base fee in the execution context.
+	Precompiles vm.PrecompiledContracts // Effective table after RPC state overrides.
+	BlobBaseFee *big.Int                // BlobBaseFee optionally overrides the blob base fee in the execution context.
 
 	ErrorRatio float64 // Allowed overestimation ratio for faster estimation termination
 
@@ -289,6 +290,9 @@ func run(ctx context.Context, call *core.Message, opts *Options) (*core.Executio
 
 	evm := opts.Backend.GetEVM(ctx, dirtyState, opts.Header, &vm.Config{NoBaseFee: true}, &evmContext)
 	defer evm.Release()
+	if opts.Precompiles != nil {
+		evm.SetPrecompiles(opts.Precompiles)
+	}
 	go func() {
 		<-ctx.Done()
 		evm.Cancel()

@@ -248,6 +248,29 @@ func ActivePrecompiledContracts(rules params.Rules) PrecompiledContracts {
 	return maps.Clone(activePrecompiledContracts(rules))
 }
 
+// ArbitrumStatePrecompiles returns the full immutable set installed by ArbOS at
+// this state, or nil if the rule-based set applies.
+var ArbitrumStatePrecompiles func(params.Rules, StateDB) PrecompiledContracts
+
+// StatePrecompiledContracts returns a private table suitable for RPC overrides.
+func StatePrecompiledContracts(rules params.Rules, db StateDB) PrecompiledContracts {
+	if rules.IsArbitrum && ArbitrumStatePrecompiles != nil && db != nil {
+		if contracts := ArbitrumStatePrecompiles(rules, db); contracts != nil {
+			return maps.Clone(contracts)
+		}
+	}
+	return ActivePrecompiledContracts(rules)
+}
+
+// TracePrecompiles uses the execution table when tracing a live EVM. Standalone
+// tracer callers can supply the block context and chain configuration.
+func TracePrecompiles(env *tracing.VMContext, config *params.ChainConfig) []common.Address {
+	if env.PrecompileAddresses != nil {
+		return env.PrecompileAddresses()
+	}
+	return ActivePrecompiles(config.Rules(env.BlockNumber, env.Random != nil, env.Time, env.ArbOSVersion))
+}
+
 // ActivePrecompiles returns the precompile addresses enabled with the current configuration.
 func ActivePrecompiles(rules params.Rules) []common.Address {
 	switch {

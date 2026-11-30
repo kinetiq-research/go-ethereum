@@ -18,6 +18,7 @@ package core
 
 import (
 	"bytes"
+	"context"
 	"fmt"
 	"math"
 	"math/big"
@@ -268,6 +269,7 @@ func toWordSize(size uint64) uint64 {
 // processing.
 type Message struct {
 	// Arbitrum-specific
+	RPCContext   context.Context // Request lifetime for off-chain reads during RPC simulation.
 	TxRunContext *MessageRunContext
 	Tx           *types.Transaction
 
@@ -947,7 +949,7 @@ func (st *stateTransition) execute() (*ExecutionResult, error) {
 	// - prepare accessList(post-berlin)
 	// - reset transient storage(EIP-1153)
 	// - enable block-level accessList construction (EIP-7928)
-	st.state.Prepare(rules, msg.From, st.evm.Context.Coinbase, msg.To, vm.ActivePrecompiles(rules), msg.AccessList)
+	st.state.Prepare(rules, msg.From, st.evm.Context.Coinbase, msg.To, st.evm.WarmPrecompiles(), msg.AccessList)
 
 	// Execute the top-most frame
 	var deployedContract *common.Address
