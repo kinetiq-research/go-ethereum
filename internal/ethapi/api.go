@@ -23,6 +23,7 @@ import (
 	"fmt"
 	gomath "math"
 	"math/big"
+	"slices"
 	"strings"
 	"time"
 
@@ -1636,12 +1637,14 @@ func AccessList(ctx context.Context, b Backend, blockNrOrHash rpc.BlockNumberOrH
 	runCtx := core.NewMessageEthcallContext()
 	readCtx, cancel := callContext(ctx, b.RPCEVMTimeout())
 	defer cancel()
+	var el1List types.AccessList
 	for {
 		if err := ctx.Err(); err != nil {
 			return nil, 0, nil, err
 		}
 		// Retrieve the current access list to expand
-		accessList := prevTracer.AccessList()
+		baseList := prevTracer.AccessList()
+		accessList := append(slices.Clone(baseList), el1List...)
 		log.Trace("Creating access list", "input", accessList)
 
 		// Copy the original db so we don't modify it
@@ -1650,9 +1653,13 @@ func AccessList(ctx context.Context, b Backend, blockNrOrHash rpc.BlockNumberOrH
 		args.AccessList = &accessList
 		msg := args.ToMessage(header.BaseFee, b.RPCGasCap(), header, statedb, runCtx, true)
 		msg.RPCContext = readCtx
+		var collectEL1 func() types.AccessList
+		if vm.ArbitrumAccessListHook != nil {
+			msg.RPCContext, collectEL1 = vm.ArbitrumAccessListHook(readCtx)
+		}
 
 		// Apply the transaction with the access list tracer
-		tracer := logger.NewAccessListTracer(accessList, addressesToExclude)
+		tracer := logger.NewAccessListTracer(baseList, addressesToExclude)
 		config := vm.Config{Tracer: tracer.Hooks(), NoBaseFee: true}
 		evm := b.GetEVM(ctx, statedb, header, &config, nil)
 		evm.SetPrecompiles(precompiles)
@@ -1671,11 +1678,28 @@ func AccessList(ctx context.Context, b Backend, blockNrOrHash rpc.BlockNumberOrH
 		if err != nil {
 			return nil, 0, nil, fmt.Errorf("failed to apply transaction: %v err: %v", args.ToTransaction(types.LegacyTxType).Hash(), err)
 		}
-		if tracer.Equal(prevTracer) {
+		var nextEL1 types.AccessList
+		if collectEL1 != nil {
+			nextEL1 = collectEL1()
+		}
+		if tracer.Equal(prevTracer) && accessListsEqual(el1List, nextEL1) {
 			return accessList, res.UsedGas, res.Err, nil
 		}
 		prevTracer = tracer
+		el1List = nextEL1
 	}
+}
+
+func accessListsEqual(a, b types.AccessList) bool {
+	if len(a) != len(b) {
+		return false
+	}
+	for i := range a {
+		if a[i].Address != b[i].Address || !slices.Equal(a[i].StorageKeys, b[i].StorageKeys) {
+			return false
+		}
+	}
+	return true
 }
 
 // TransactionAPI exposes methods for reading and creating transaction data.

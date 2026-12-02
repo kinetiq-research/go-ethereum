@@ -17,6 +17,7 @@
 package vm
 
 import (
+	"context"
 	"errors"
 	"maps"
 	"math/big"
@@ -233,6 +234,18 @@ func (evm *EVM) WarmPrecompiles() []common.Address {
 		return evm.overrideAddresses
 	}
 	return ActivePrecompiles(evm.chainRules)
+}
+
+// ArbitrumAccessListHook optionally attaches an EL1Read collector to an eth_createAccessList
+// RPC context and returns the canonical extra AccessList tuples collected during execution.
+var ArbitrumAccessListHook func(ctx context.Context) (context.Context, func() types.AccessList)
+
+// CopyPrecompilesFrom copies any explicit precompile overrides (e.g. RPC stateOverrides) from other.
+func (evm *EVM) CopyPrecompilesFrom(other *EVM) {
+	if other != nil && other.overrideAddresses != nil {
+		evm.precompiles = other.precompiles
+		evm.overrideAddresses = other.overrideAddresses
+	}
 }
 
 // InstallArbitrumPrecompiles applies the cached state-dependent set during execution.
