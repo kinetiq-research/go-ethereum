@@ -1081,6 +1081,10 @@ func DoEstimateGas(ctx context.Context, b Backend, args TransactionArgs, blockNr
 	}
 
 	estimate, revert, err := gasestimator.Estimate(ctx, call, opts, gasCap)
+	// Arbitrum: a run whose reads ran out of time is no estimate, however it ended
+	if ctxErr := call.RPCContext.Err(); ctxErr != nil {
+		return 0, ctxErr
+	}
 	if err != nil {
 		if errors.Is(err, vm.ErrExecutionReverted) {
 			return 0, newRevertError(revert)
@@ -1629,19 +1633,22 @@ func AccessList(ctx context.Context, b Backend, blockNrOrHash rpc.BlockNumberOrH
 		}
 	}
 
+	runCtx := core.NewMessageEthcallContext()
+	readCtx, cancel := callContext(ctx, b.RPCEVMTimeout())
+	defer cancel()
+	// Arbitrum: EL1Read reads accumulate over the passes, in tuples of their own the tracer leaves out
+	collectEL1 := func() (types.AccessList, error) { return nil, nil }
+	if vm.ArbitrumAccessListHook != nil {
+		readCtx, collectEL1 = vm.ArbitrumAccessListHook(readCtx, addressesToExclude)
+	}
+
 	// Create an initial tracer
 	prevTracer := logger.NewAccessListTracer(nil, addressesToExclude)
 	if args.AccessList != nil {
 		prevTracer = logger.NewAccessListTracer(*args.AccessList, addressesToExclude)
 	}
-	runCtx := core.NewMessageEthcallContext()
-	readCtx, cancel := callContext(ctx, b.RPCEVMTimeout())
-	defer cancel()
 	var el1List types.AccessList
 	for {
-		if err := ctx.Err(); err != nil {
-			return nil, 0, nil, err
-		}
 		// Retrieve the current access list to expand
 		baseList := prevTracer.AccessList()
 		accessList := append(slices.Clone(baseList), el1List...)
@@ -1653,16 +1660,13 @@ func AccessList(ctx context.Context, b Backend, blockNrOrHash rpc.BlockNumberOrH
 		args.AccessList = &accessList
 		msg := args.ToMessage(header.BaseFee, b.RPCGasCap(), header, statedb, runCtx, true)
 		msg.RPCContext = readCtx
-		var collectEL1 func() types.AccessList
-		if vm.ArbitrumAccessListHook != nil {
-			msg.RPCContext, collectEL1 = vm.ArbitrumAccessListHook(readCtx)
-		}
 
 		// Apply the transaction with the access list tracer
 		tracer := logger.NewAccessListTracer(baseList, addressesToExclude)
 		config := vm.Config{Tracer: tracer.Hooks(), NoBaseFee: true}
 		evm := b.GetEVM(ctx, statedb, header, &config, nil)
 		evm.SetPrecompiles(precompiles)
+		stop := context.AfterFunc(readCtx, evm.Cancel)
 
 		// Lower the basefee to 0 to avoid breaking EVM
 		// invariants (basefee < feecap).
@@ -1674,13 +1678,18 @@ func AccessList(ctx context.Context, b Backend, blockNrOrHash rpc.BlockNumberOrH
 			evm.Context.BlobBaseFee = new(big.Int)
 		}
 		res, err := core.ApplyMessage(evm, msg, nil)
+		stop()
 		evm.Release()
+		// A cancelled EVM stops like a STOP, so no pass that ran out of time is a result
+		if err := readCtx.Err(); err != nil {
+			return nil, 0, nil, err
+		}
 		if err != nil {
 			return nil, 0, nil, fmt.Errorf("failed to apply transaction: %v err: %v", args.ToTransaction(types.LegacyTxType).Hash(), err)
 		}
-		var nextEL1 types.AccessList
-		if collectEL1 != nil {
-			nextEL1 = collectEL1()
+		nextEL1, err := collectEL1()
+		if err != nil {
+			return nil, 0, nil, err
 		}
 		if tracer.Equal(prevTracer) && accessListsEqual(el1List, nextEL1) {
 			return accessList, res.UsedGas, res.Err, nil

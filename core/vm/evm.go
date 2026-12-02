@@ -237,8 +237,9 @@ func (evm *EVM) WarmPrecompiles() []common.Address {
 }
 
 // ArbitrumAccessListHook optionally attaches an EL1Read collector to an eth_createAccessList
-// RPC context and returns the canonical extra AccessList tuples collected during execution.
-var ArbitrumAccessListHook func(ctx context.Context) (context.Context, func() types.AccessList)
+// RPC context, adds the addresses of the tuples it owns to exclude, and returns a function giving
+// the canonical tuples for every read collected so far, or an error once they can't be declared.
+var ArbitrumAccessListHook func(ctx context.Context, exclude map[common.Address]struct{}) (context.Context, func() (types.AccessList, error))
 
 // CopyPrecompilesFrom copies any explicit precompile overrides (e.g. RPC stateOverrides) from other.
 func (evm *EVM) CopyPrecompilesFrom(other *EVM) {
