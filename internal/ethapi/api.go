@@ -1649,6 +1649,10 @@ func AccessList(ctx context.Context, b Backend, blockNrOrHash rpc.BlockNumberOrH
 	}
 	var el1List types.AccessList
 	for {
+		// Arbitrum: a caller out of time starts no further pass
+		if err := readCtx.Err(); err != nil {
+			return nil, 0, nil, err
+		}
 		// Retrieve the current access list to expand
 		baseList := prevTracer.AccessList()
 		accessList := append(slices.Clone(baseList), el1List...)
