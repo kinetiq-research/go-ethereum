@@ -137,7 +137,7 @@ func (a *AccessListTracer) OnOpcode(pc uint64, opcode byte, gas, cost uint64, sc
 	stackData := scope.StackData()
 	stackLen := len(stackData)
 	op := vm.OpCode(opcode)
-	if (op == vm.SLOAD || op == vm.SSTORE) && stackLen >= 1 {
+	if (op == vm.SLOAD || op == vm.SSTORE) && stackLen >= 1 && (gas != 0 || cost != 0) {
 		slot := common.Hash(stackData[stackLen-1].Bytes32())
 		a.list.addSlot(scope.Address(), slot)
 	}
