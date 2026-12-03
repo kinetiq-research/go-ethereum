@@ -21,7 +21,22 @@ import (
 
 	"github.com/ethereum/go-ethereum/common"
 	"github.com/ethereum/go-ethereum/core/types"
+	"github.com/ethereum/go-ethereum/core/vm"
+	"github.com/holiman/uint256"
 )
+
+type stubOpContext struct {
+	addr  common.Address
+	stack []uint256.Int
+}
+
+func (s stubOpContext) MemoryData() []byte       { return nil }
+func (s stubOpContext) StackData() []uint256.Int { return s.stack }
+func (s stubOpContext) Caller() common.Address   { return common.Address{} }
+func (s stubOpContext) Address() common.Address  { return s.addr }
+func (s stubOpContext) CallValue() *uint256.Int  { return new(uint256.Int) }
+func (s stubOpContext) CallInput() []byte        { return nil }
+func (s stubOpContext) ContractCode() []byte     { return nil }
 
 func TestNewAccessListTracerExcludedAddress(t *testing.T) {
 	excluded := common.HexToAddress("0x2222222222222222222222222222222222222222")
@@ -35,5 +50,19 @@ func TestNewAccessListTracerExcludedAddress(t *testing.T) {
 	got := tracer.AccessList()
 	if len(got) != 0 {
 		t.Fatalf("excluded prelude address must not contribute tuples, got %+v", got)
+	}
+}
+
+func TestAccessListTracerSkipsZeroGasSyntheticStorageHooks(t *testing.T) {
+	target := common.HexToAddress("0x1111111111111111111111111111111111111111")
+	bogus, realSlot := *uint256.NewInt(0xaa), *uint256.NewInt(0xbb)
+	tracer := NewAccessListTracer(nil, nil)
+	tracer.OnOpcode(0, byte(vm.SLOAD), 0, 0, stubOpContext{addr: target, stack: []uint256.Int{bogus}}, nil, 1, nil)
+	tracer.OnOpcode(0, byte(vm.SSTORE), 0, 0, stubOpContext{addr: target, stack: []uint256.Int{bogus}}, nil, 1, nil)
+	tracer.OnOpcode(10, byte(vm.SLOAD), 5000, 2100, stubOpContext{addr: target, stack: []uint256.Int{realSlot}}, nil, 1, nil)
+	got := tracer.AccessList()
+	want := types.AccessList{{Address: target, StorageKeys: []common.Hash{realSlot.Bytes32()}}}
+	if len(got) != 1 || got[0].Address != want[0].Address || len(got[0].StorageKeys) != 1 || got[0].StorageKeys[0] != want[0].StorageKeys[0] {
+		t.Fatalf("zero-gas synthetic hooks must be ignored while real SLOADs remain: got %+v, want %+v", got, want)
 	}
 }
