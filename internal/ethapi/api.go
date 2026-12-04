@@ -1080,7 +1080,7 @@ func DoEstimateGas(ctx context.Context, b Backend, args TransactionArgs, blockNr
 		gasCap += postingGas
 	}
 
-	estimate, revert, err := gasestimator.Estimate(ctx, call, opts, gasCap)
+	estimate, revert, err := gasestimator.Estimate(call.RPCContext, call, opts, gasCap)
 	// Arbitrum: a run whose reads ran out of time is no estimate, however it ended
 	if ctxErr := call.RPCContext.Err(); ctxErr != nil {
 		return 0, ctxErr
@@ -1647,8 +1647,9 @@ func AccessList(ctx context.Context, b Backend, blockNrOrHash rpc.BlockNumberOrH
 	if args.AccessList != nil {
 		prevTracer = logger.NewAccessListTracer(*args.AccessList, addressesToExclude)
 	}
+	const maxAccessListPasses = 32
 	var el1List types.AccessList
-	for {
+	for pass := 0; pass < maxAccessListPasses; pass++ {
 		// Arbitrum: a caller out of time starts no further pass
 		if err := readCtx.Err(); err != nil {
 			return nil, 0, nil, err
@@ -1701,6 +1702,7 @@ func AccessList(ctx context.Context, b Backend, blockNrOrHash rpc.BlockNumberOrH
 		prevTracer = tracer
 		el1List = nextEL1
 	}
+	return nil, 0, nil, fmt.Errorf("access list did not converge within %d passes", maxAccessListPasses)
 }
 
 func accessListsEqual(a, b types.AccessList) bool {
