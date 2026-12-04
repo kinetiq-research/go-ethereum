@@ -243,6 +243,9 @@ func Run(ctx context.Context, call *core.Message, opts *Options) (*core.Executio
 // run assembles the EVM as defined by the consensus rules and runs the requested
 // call invocation.
 func run(ctx context.Context, call *core.Message, opts *Options) (*core.ExecutionResult, error) {
+	if err := ctx.Err(); err != nil {
+		return nil, err
+	}
 	// Assemble the call and the call context
 	var (
 		evmContext = core.NewEVMBlockContext(opts.Header, opts.Chain, nil)
